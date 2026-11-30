@@ -64,7 +64,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #b98fd6;outline-offset:2px}
 label{display:block;font-weight:700;font-size:14px;margin-bottom:12px}
 label>span.hint{font-weight:400;color:var(--muted)}
-input,select,textarea{display:block;width:100%;margin-top:6px;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px}
+input,select,textarea{display:block;width:100%;margin-top:6px;font:inherit;font-weight:400;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px}
 textarea{min-height:80px;resize:vertical}
 .row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1 1 140px}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -119,6 +119,7 @@ textarea{min-height:80px;resize:vertical}
 
 .swap{display:grid;grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr);gap:10px;align-items:center;margin:12px 0}
 .swap .side{background:var(--panel);border-radius:8px;padding:10px 12px;font-size:14px}
+.swap .side select{font-size:15px;padding:8px 10px}
 .swap .side small{display:block;color:var(--muted);font-size:12px;font-weight:700}
 .swap .arr{text-align:center;color:var(--muted);font-size:20px}
 @media(max-width:520px){.swap{grid-template-columns:minmax(0,1fr)}.swap .arr{transform:rotate(90deg)}}
