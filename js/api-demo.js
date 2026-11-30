@@ -3,19 +3,18 @@
 
 import { TERMS_SNAPSHOT, DEPARTMENTS } from './warwick.js';
 
-const KEY = 'ugswapper-demo-v2';
+const KEY = 'ugswapper-demo-v3';
 export const DEMO_CODE = '123456';
 
-const MODULES = [
-  ['IB2B80', 'Operations Management'],
-  ['IB2400', 'Managing Work and Employment'],
-  ['IB2070', 'Marketing Management'],
-  ['IB2170', 'Corporate Finance'],
-  ['IB2560', 'Business Analytics'],
-  ['IB2130', 'Organisational Behaviour'],
-  ['EC2020', 'Macroeconomics 2'],
-  ['IB2290', 'Entrepreneurship'],
-];
+// made-up modules by year of study (codes are illustrative only)
+const MODULES = {
+  0: [['FS0010', 'Foundation Mathematics'], ['FS0020', 'Academic English'], ['FS0030', 'Introduction to Business']],
+  1: [['IB1210', 'Quantitative Analysis for Management'], ['IB1350', 'Accounting Fundamentals'], ['IB1430', 'Foundations of Management'], ['EC1020', 'Economics 1']],
+  2: [['IB2B80', 'Operations Management'], ['IB2400', 'Managing Work and Employment'], ['IB2070', 'Marketing Management'], ['IB2170', 'Corporate Finance'], ['EC2020', 'Macroeconomics 2']],
+  3: [['IB3A70', 'Strategic Management'], ['IB3J90', 'International Business Strategy'], ['IB3290', 'Entrepreneurship'], ['IB3560', 'Business Analytics']],
+};
+// 20 students: 3 foundation, 5 first-year, 8 second-year, 4 third-year
+const YEARS = [0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3];
 const FIRST = ['Amara','Leo','Priya','Tom','Sofia','Kenji','Hannah','Omar','Isla','Mateo','Chloe','Arjun',
   'Zara','Ben','Lina','Samuel','Mei','Daniel','Aisha','Lucas'];
 const LAST = ['Okafor','Hartley','Raman','Whitfield','Moretti','Tanaka','Price','Haddad','Fraser','Silva',
@@ -37,14 +36,16 @@ function build() {
   for (let i = 0; i < 20; i++) {
     const id = 'demo-' + i;
     const first = FIRST[i], last = LAST[i];
-    db.profiles[id] = { id, full_name: `${first} ${last}`, course: pick(COURSES), year: 1 + Math.floor(r() * 3) };
+    const year = YEARS[i];
+    db.profiles[id] = { id, full_name: `${first} ${last}`, course: year === 0 ? 'Warwick Foundation Studies' : pick(COURSES), year };
     db.contacts[id] = {
       user_id: id,
       email: `${first}.${last}@demo.ugswapper.test`.toLowerCase(),
       phone: '+44 7700 900' + String(100 + i * 37).padStart(3, '0'),
       other: r() > .5 ? 'WhatsApp' : 'Telegram @' + first.toLowerCase() + '_' + i,
     };
-    const mods = [...MODULES].sort(() => r() - .5).slice(0, 3 + Math.floor(r() * 2));
+    const pool = MODULES[year];
+    const mods = [...pool].sort(() => r() - .5).slice(0, Math.min(pool.length, 3 + Math.floor(r() * 2)));
     for (const [code, name] of mods) {
       const s = pick(SLOTS); const day = Math.floor(r() * 5);
       const wanted = [0,1,2,3,4].filter(d => d !== day && r() > .55);
@@ -102,7 +103,8 @@ export function createDemoApi() {
   function complete(r) {
     const a = cls(r.offer_class), b = cls(r.want_class);
     if (!a || !b || a.user_id !== r.from_user || b.user_id !== r.to_user) { setStatus(r, 'cancelled'); return 'cancelled'; }
-    a.user_id = r.to_user; b.user_id = r.from_user; a.open_to_swap = b.open_to_swap = false;
+    a.user_id = r.to_user; b.user_id = r.from_user;
+    for (const x of [a, b]) { x.open_to_swap = false; x.note = ''; x.wanted_days = []; }
     for (const o of db.requests) if (o !== r && ['pending','accepted'].includes(o.status) &&
       [r.offer_class, r.want_class].some(x => x === o.offer_class || x === o.want_class)) o.status = 'cancelled';
     setStatus(r, 'completed');
@@ -111,24 +113,27 @@ export function createDemoApi() {
 
   // first sign-in in demo: give the user a starter timetable + one incoming request
   function seedForNewUser() {
-    const mine = [['IB2B80','Operations Management',1,'09:00','10:00',[2,3]],
-                  ['IB2400','Managing Work and Employment',4,'16:00','17:00',[0,1,2]],
-                  ['IB2070','Marketing Management',2,'13:00','14:00',[]]];
-    const ids = mine.map(([code, name, day, s, e, w]) => {
-      const c = { id: uuid(), user_id: uid, module_code: code, module_name: name, kind: 'Seminar', day,
-        start_time: s, end_time: e, room: 'WBS 1.005', wanted_days: w, note: '', open_to_swap: true,
+    const year = db.profiles[uid].year;
+    const pool = MODULES[year] || MODULES[2];
+    const days = [1, 4, 2], times = [['09:00', '10:00'], ['16:00', '17:00'], ['13:00', '14:00']], wants = [[2, 3], [0, 1, 2], []];
+    const ids = pool.slice(0, 3).map(([code, name], k) => {
+      const c = { id: uuid(), user_id: uid, module_code: code, module_name: name, kind: 'Seminar', day: days[k],
+        start_time: times[k][0], end_time: times[k][1], room: 'WBS 1.005', wanted_days: wants[k], note: '', open_to_swap: true,
         created_at: new Date().toISOString() };
-      db.classes.push(c); return c.id;
+      db.classes.push(c); return c;
     });
-    const theirs = db.classes.find(c => c.module_code === 'IB2400' && c.user_id !== uid && c.day !== 4);
+    // an incoming request from a made-up student of the SAME year, same module
+    const mine = ids[1] || ids[0];
+    const theirs = db.classes.find(c => c.module_code === mine.module_code && c.user_id !== uid &&
+      db.profiles[c.user_id]?.year === year && c.day !== mine.day);
     if (theirs) {
-      const r = { id: uuid(), from_user: theirs.user_id, to_user: uid, offer_class: theirs.id, want_class: ids[1],
-        note: 'Hi! Your Friday seminar would really help me — I work on that day. Happy to swap?',
+      const r = { id: uuid(), from_user: theirs.user_id, to_user: uid, offer_class: theirs.id, want_class: mine.id,
+        note: `Hi! Your ${['Monday','Tuesday','Wednesday','Thursday','Friday'][mine.day]} seminar would really help me — I work on the day of mine. Happy to swap?`,
         status: 'pending', from_confirmed: false, to_confirmed: false,
         created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
       db.requests.push(r);
       db.messages.push({ id: uuid(), request_id: r.id, sender: r.from_user,
-        body: 'Hey, I sent you a swap request for IB2400 🙂', created_at: new Date().toISOString() });
+        body: `Hey, I sent you a swap request for ${mine.module_code} 🙂`, created_at: new Date().toISOString() });
     }
   }
 
@@ -173,9 +178,9 @@ export function createDemoApi() {
       save(); emitReq();
     },
 
-    async market() {
+    async market(year) {
       await wait(200);
-      return db.classes.filter(c => c.open_to_swap && c.user_id !== uid)
+      return db.classes.filter(c => c.open_to_swap && c.user_id !== uid && db.profiles[c.user_id]?.year === year)
         .map(c => ({ ...c, owner: prof(c.user_id) }))
         .sort((a, b) => a.module_code.localeCompare(b.module_code) || a.day - b.day || a.start_time.localeCompare(b.start_time));
     },
@@ -190,6 +195,7 @@ export function createDemoApi() {
       await wait();
       if (db.requests.some(r => r.from_user === uid && r.offer_class === offer_class && r.want_class === want_class
         && ['pending','accepted'].includes(r.status))) throw new Error('You already sent this request');
+      if (db.profiles[to_user]?.year !== db.profiles[uid]?.year) throw new Error('Swaps are only possible within the same year of study');
       const r = { id: uuid(), from_user: uid, to_user, offer_class, want_class, note, status: 'pending',
         from_confirmed: false, to_confirmed: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
       db.requests.push(r); save(); emitReq();
@@ -254,6 +260,7 @@ export function createDemoApi() {
       for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) {
         const a = open[i], b = open[j];
         if (a.module_code.toUpperCase() === b.module_code.toUpperCase() && a.user_id !== b.user_id &&
+          db.profiles[a.user_id]?.year === db.profiles[b.user_id]?.year &&
           (a.day !== b.day || a.start_time !== b.start_time)) pairs++;
       }
       return { today: 30 + Math.floor(r() * 40), yesterday: 45 + Math.floor(r() * 40), last30: 600 + Math.floor(r() * 200),

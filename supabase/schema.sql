@@ -419,3 +419,100 @@ begin
 end $$;
 revoke all on function public.delete_me() from public, anon;
 grant execute on function public.delete_me() to authenticated;
+
+-- =====================================================================
+--  v3: swaps only within the same year of study, abuse limits, privacy
+-- =====================================================================
+
+-- year 0 = Foundation, 1–4 = undergraduate years
+alter table public.profiles drop constraint if exists profiles_year_check;
+alter table public.profiles add constraint profiles_year_check check (year between 0 and 6);
+update public.profiles set year = 1 where year is null;
+alter table public.profiles alter column year set not null;
+
+create or replace function public.year_of(u uuid)
+returns smallint language sql stable security definer set search_path = public as $$
+  select year from public.profiles where id = u;
+$$;
+
+-- a request is only possible between two students of the same year
+drop policy if exists sr_ins on public.swap_requests;
+create policy sr_ins on public.swap_requests for insert to authenticated with check (
+  from_user = auth.uid()
+  and status = 'pending' and not from_confirmed and not to_confirmed
+  and public.year_of(auth.uid()) = public.year_of(to_user)
+  and exists (select 1 from public.classes c where c.id = offer_class and c.user_id = auth.uid())
+  and exists (select 1 from public.classes c where c.id = want_class  and c.user_id = to_user and c.open_to_swap)
+);
+
+-- possible swaps: same module, same year, different students, different times
+create or replace function public.site_stats()
+returns json language sql stable security definer set search_path = public as $$
+  with d as (select (now() at time zone 'Europe/London')::date as t)
+  select json_build_object(
+    'today',     (select count(*) from public.visits, d where day = d.t),
+    'yesterday', (select count(*) from public.visits, d where day = d.t - 1),
+    'last30',    (select count(distinct visitor) from public.visits, d where day > d.t - 30),
+    'students',  (select count(*) from public.profiles),
+    'open_slots',(select count(*) from public.classes where open_to_swap),
+    'possible_swaps', (select count(*)
+       from public.classes a join public.profiles pa on pa.id = a.user_id,
+            public.classes b join public.profiles pb on pb.id = b.user_id
+       where a.open_to_swap and b.open_to_swap and a.id < b.id and a.user_id <> b.user_id
+         and upper(a.module_code) = upper(b.module_code) and pa.year = pb.year
+         and (a.day, a.start_time) <> (b.day, b.start_time))
+  );
+$$;
+
+-- limits against spam and scraping-by-posting (per student)
+create or replace function public.rate_limit()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare n int; lim int;
+begin
+  if tg_table_name = 'swap_requests' then
+    select count(*) into n from public.swap_requests where from_user = auth.uid() and created_at > now() - interval '1 day'; lim := 20;
+  elsif tg_table_name = 'messages' then
+    select count(*) into n from public.messages where sender = auth.uid() and created_at > now() - interval '1 hour'; lim := 60;
+  elsif tg_table_name = 'forum_threads' then
+    select count(*) into n from public.forum_threads where author = auth.uid() and created_at > now() - interval '1 day'; lim := 5;
+  elsif tg_table_name = 'forum_posts' then
+    select count(*) into n from public.forum_posts where author = auth.uid() and created_at > now() - interval '1 hour'; lim := 30;
+  elsif tg_table_name = 'classes' then
+    select count(*) into n from public.classes where user_id = auth.uid(); lim := 25;
+  else
+    return new;
+  end if;
+  if n >= lim then raise exception 'Limit reached — please try again later'; end if;
+  return new;
+end $$;
+do $$ declare t text; begin
+  foreach t in array array['swap_requests','messages','forum_threads','forum_posts','classes'] loop
+    execute format('drop trigger if exists rate_limit on public.%I', t);
+    execute format('create trigger rate_limit before insert on public.%I for each row execute function public.rate_limit()', t);
+  end loop;
+end $$;
+
+-- after a completed swap, personal notes and wishes must not move to the other student
+create or replace function public.clear_personal_on_swap()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.user_id <> old.user_id then
+    new.note := null; new.wanted_days := '{}'; new.open_to_swap := false;
+  end if;
+  return new;
+end $$;
+drop trigger if exists clear_personal_on_swap on public.classes;
+create trigger clear_personal_on_swap before update on public.classes
+  for each row execute function public.clear_personal_on_swap();
+
+-- chats of closed requests are deleted after 90 days (call daily, e.g. with pg_cron:
+--   select cron.schedule('ugs-cleanup', '15 3 * * *', 'select public.cleanup_old_data()'); )
+create or replace function public.cleanup_old_data()
+returns void language sql security definer set search_path = public as $$
+  delete from public.messages m using public.swap_requests r
+   where m.request_id = r.id and r.status in ('declined','cancelled','completed')
+     and r.updated_at < now() - interval '90 days';
+  delete from public.swap_requests
+   where status in ('declined','cancelled') and updated_at < now() - interval '180 days';
+$$;
+revoke all on function public.cleanup_old_data() from public, anon, authenticated;

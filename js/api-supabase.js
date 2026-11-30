@@ -49,10 +49,11 @@ export function createSupabaseApi(url, key) {
     async updateClass(id, patch) { ok(await sb.from('classes').update(patch).eq('id', id)); },
     async deleteClass(id) { ok(await sb.from('classes').delete().eq('id', id)); },
 
-    async market() {
+    // only students of the same year of study (also enforced by the database on requests)
+    async market(year) {
       return ok(await sb.from('classes')
-        .select('*, owner:profiles(full_name, course, year)')
-        .eq('open_to_swap', true).neq('user_id', uid)
+        .select('*, owner:profiles!inner(full_name, course, year)')
+        .eq('open_to_swap', true).neq('user_id', uid).eq('owner.year', year)
         .order('module_code').order('day').order('start_time').limit(1000));
     },
 

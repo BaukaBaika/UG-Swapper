@@ -35,6 +35,8 @@ export function infoHtml({ operator, contact, esc, demo }) {
       <dd>No. Only your department can change your allocation. Your official timetable (for example in Tabula) always takes priority over anything shown here.</dd>
       <dt>Who can see my phone number and e-mail?</dt>
       <dd>Only students whose swap request you accepted, or who accepted yours. Everyone else sees only your name, course, year and the slots you marked as open.</dd>
+      <dt>Can I swap with a student in another year?</dt>
+      <dd>No. Students in different years take different modules, so you only see and can only request slots from students in your own year of study (Foundation, Year 1, 2, 3 …). The database refuses any request between years.</dd>
       <dt>Does it cost anything?</dt>
       <dd>No. The site is free. Swaps must never involve money or any other payment.</dd>
       <dt>How do I delete everything?</dt>

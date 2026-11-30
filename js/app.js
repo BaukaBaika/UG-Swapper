@@ -25,6 +25,7 @@ const mins = s => +t5(s).slice(0, 2) * 60 + +t5(s).slice(3, 5);
 const norm = s => String(s || '').trim().toUpperCase();
 const when = c => `${DAYS[c.day]} ${t5(c.start_time)}–${t5(c.end_time)}`;
 const firstName = n => String(n || 'Student').split(' ')[0];
+const yearLabel = y => (+y === 0 ? 'Foundation' : 'Year ' + y);
 const DOMAINS = CFG.ALLOWED_EMAIL_DOMAINS || [];
 const emailOk = e => DOMAINS.some(d => e.toLowerCase().endsWith('@' + d));
 
@@ -84,7 +85,7 @@ async function afterLogin() {
   render();
 }
 async function loadAll() {
-  const [c, m, r] = await Promise.all([api.myClasses(), api.market(), api.requests()]);
+  const [c, m, r] = await Promise.all([api.myClasses(), api.market(S.profile?.year ?? 1), api.requests()]);
   S.classes = c; S.market = m; S.requests = r;
   if (!S.classes.length) S.find.mine = false;
   S.catalogue = null; refreshStats();
@@ -194,12 +195,13 @@ function renderProfile(first) {
   <section class="page" style="max-width:620px">
     <h1>${first ? 'Set up your profile' : 'Your profile'}</h1>
     <p class="muted">${first ? 'Other students will see your name and course next to your classes.' : ''}
-      Your e-mail and phone stay hidden until you accept a swap with someone.</p>
+      Your e-mail and phone stay hidden until you accept a swap with someone.
+      You will only see and swap with students in the same year of study.</p>
     <form id="f-prof" class="card">
       <label>Full name<input name="full_name" required minlength="2" maxlength="80" value="${esc(p.full_name)}" autocomplete="name"></label>
       <div class="row">
         <label>Course<input name="course" maxlength="80" placeholder="e.g. Management" value="${esc(p.course)}"></label>
-        <label>Year<select name="year">${[1, 2, 3, 4].map(y => `<option ${p.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+        <label>Year of study<select name="year" required>${p.year == null ? '<option value="" selected disabled>Choose…</option>' : ''}${[0, 1, 2, 3, 4].map(y => `<option value="${y}" ${p.year === y ? 'selected' : ''}>${yearLabel(y)}</option>`).join('')}</select></label>
       </div>
       <h3 style="margin-top:8px">Contact details <span class="muted small">— shared only after you accept a swap</span></h3>
       <label>E-mail<input name="email" type="email" maxlength="120" value="${esc(c.email || S.user?.email)}"></label>
@@ -223,8 +225,9 @@ function renderProfile(first) {
       await api.saveProfile(
         { full_name: f.full_name.value.trim(), course: f.course.value.trim(), year: +f.year.value },
         { email: f.email.value.trim(), phone: f.phone.value.trim(), other: f.other.value.trim() });
-      const was = !!S.profile;
+      const was = !!S.profile, oldYear = S.profile?.year;
       const r = await api.getProfile(); S.profile = r.profile; S.contact = r.contact;
+      if (was && oldYear !== S.profile.year) await loadAll();
       if (!was) { await loadAll(); startLive(); location.hash = 'timetable'; render(); toast(DEMO ? 'Welcome! We added a sample timetable for the demo.' : 'Profile saved — now add your classes'); }
       else toast('Saved');
     });
@@ -340,7 +343,7 @@ function renderFind() {
 
   app.innerHTML = `
   <section class="page">
-    <div class="head"><div><h1>Find a swap</h1><p class="muted">Slots other students are willing to give up.</p></div></div>
+    <div class="head"><div><h1>Find a swap</h1><p class="muted">Slots other <b>${esc(yearLabel(S.profile?.year))}</b> students are willing to give up. Swaps are only possible within the same year of study.</p></div></div>
     <div class="filters">
       <label>Search<input id="q" type="search" placeholder="Module code, name or student" value="${esc(F.q)}"></label>
       <div>
@@ -358,7 +361,7 @@ function renderFind() {
           <div class="when">${esc(when(c))}</div>
           <div class="main">
             <div><span class="code-tag">${esc(c.module_code)}</span> ${esc(c.module_name || '')} <span class="muted">· ${esc(c.kind)}${c.room ? ' · ' + esc(c.room) : ''}</span></div>
-            <div class="small muted">${esc(c.owner?.full_name || 'Student')}${c.owner?.course ? ' · ' + esc(c.owner.course) : ''}${c.owner?.year ? ', year ' + esc(c.owner.year) : ''}${c.note ? ' — “' + esc(c.note) + '”' : ''}</div>
+            <div class="small muted">${esc(c.owner?.full_name || 'Student')}${c.owner?.course ? ' · ' + esc(c.owner.course) : ''}${c.owner?.year != null ? ', ' + esc(yearLabel(c.owner.year)) : ''}${c.note ? ' — “' + esc(c.note) + '”' : ''}</div>
           </div>
           ${m.mutual ? '<span class="tag mutual">Perfect match</span>' : m.fit ? '<span class="tag fit">Fits your wish</span>' : ''}
           ${sent.has(c.id) ? '<span class="tag pending">Requested</span>' :
@@ -451,7 +454,7 @@ function requestCard(r, me) {
       <h3 style="margin:0">${incoming ? `${name} wants your slot` : `Your request to ${name}`}</h3>
       <span class="tag ${esc(r.status)}">${STATUS[r.status] || esc(r.status)}</span>
     </div>
-    <div class="small muted">${esc(other?.course || '')}${other?.year ? ', year ' + esc(other.year) : ''}</div>
+    <div class="small muted">${esc(other?.course || '')}${other?.year != null ? ', ' + esc(yearLabel(other.year)) : ''}</div>
     <div class="swap">${side('You give', give)}<div class="arr">⇄</div>${side('You get', get)}</div>
     ${r.note ? `<p class="small">“${esc(r.note)}”</p>` : ''}
     ${['accepted', 'completed'].includes(r.status) ? `<div class="contact" id="ct-${esc(r.id)}"><span class="muted small">Loading contact details…</span></div>` : ''}
