@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UG Swapper</title>
+  <meta name="description" content="Swap seminar slots with other students. Post your timetable, find a time that suits you, agree a swap.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%233c1053'/%3E%3Cpath d='M9 12h12l-3-3M23 20H11l3 3' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-in">
+      <a class="brand" href="#timetable" aria-label="UG Swapper home">
+        <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#fff"/><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#3c1053" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>UG Swapper</span>
+      </a>
+      <nav id="nav" class="nav" hidden>
+        <a href="#timetable" data-tab="timetable">My timetable</a>
+        <a href="#find" data-tab="find">Find a swap</a>
+        <a href="#requests" data-tab="requests">Requests <b id="badge" class="badge" hidden></b></a>
+        <a href="#profile" data-tab="profile">Profile</a>
+      </nav>
+    </div>
+  </header>
+
+  <div id="demo-bar" class="demo-bar" hidden></div>
+
+  <main id="app" class="wrap" aria-live="polite">
+    <p class="muted loading">Loading…</p>
+  </main>
+
+  <footer class="foot wrap">
+    UG Swapper is an independent student project and is not affiliated with or endorsed by the University of Warwick.
+    A swap agreed here still has to be approved through your department’s usual process.
+  </footer>
+
+  <dialog id="dlg"><div id="dlg-body"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
