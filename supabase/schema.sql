@@ -241,3 +241,181 @@ do $$ begin
   begin alter publication supabase_realtime add table public.messages;      exception when others then null; end;
   begin alter publication supabase_realtime add table public.swap_requests; exception when others then null; end;
 end $$;
+
+-- =====================================================================
+--  v2: visit counter, site stats, catalogue, forums, account deletion
+--  (safe to run again; run the whole file after updating)
+-- =====================================================================
+
+-- ---------- 6. Visit counter (anonymous) ------------------------------
+-- Stores only a random ID the browser generates — no IP, no e-mail, no device data.
+create table if not exists public.visits (
+  day      date not null,
+  visitor  uuid not null,
+  primary key (day, visitor)
+);
+alter table public.visits enable row level security;   -- no policies: only the functions below touch it
+
+create or replace function public.track_visit(v uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare today date := (now() at time zone 'Europe/London')::date;
+begin
+  insert into public.visits(day, visitor) values (today, v) on conflict do nothing;
+  delete from public.visits where day < today - 400;      -- keep about 13 months
+end $$;
+
+create or replace function public.site_stats()
+returns json language sql stable security definer set search_path = public as $$
+  with d as (select (now() at time zone 'Europe/London')::date as t)
+  select json_build_object(
+    'today',     (select count(*) from public.visits, d where day = d.t),
+    'yesterday', (select count(*) from public.visits, d where day = d.t - 1),
+    'last30',    (select count(distinct visitor) from public.visits, d where day > d.t - 30),
+    'students',  (select count(*) from public.profiles),
+    'open_slots',(select count(*) from public.classes where open_to_swap),
+    -- pairs of open slots in the same module, owned by different students, at different times
+    'possible_swaps', (select count(*) from public.classes a join public.classes b
+        on upper(a.module_code) = upper(b.module_code) and a.id < b.id and a.user_id <> b.user_id
+       and (a.day, a.start_time) <> (b.day, b.start_time)
+       where a.open_to_swap and b.open_to_swap)
+  );
+$$;
+revoke all on function public.track_visit(uuid), public.site_stats() from public;
+grant execute on function public.track_visit(uuid), public.site_stats() to anon, authenticated;
+
+-- ---------- 7. Catalogue: departments + modules -----------------------
+-- Filled from the starter list below and, if configured, from the Tabula API
+-- by the edge function supabase/functions/warwick (action "sync").
+create table if not exists public.departments (
+  code     text primary key,
+  name     text not null,
+  faculty  text,
+  source   text not null default 'starter'
+);
+create table if not exists public.modules (
+  code             text primary key,
+  name             text,
+  department_code  text,
+  active           boolean not null default true,
+  source           text not null default 'tabula',
+  updated_at       timestamptz not null default now()
+);
+alter table public.departments enable row level security;
+alter table public.modules     enable row level security;
+drop policy if exists departments_read on public.departments;
+drop policy if exists modules_read on public.modules;
+create policy departments_read on public.departments for select to anon, authenticated using (true);
+create policy modules_read     on public.modules     for select to anon, authenticated using (true);
+
+insert into public.departments(code, name, faculty) values
+ ('CX','Classics and Ancient History','Arts'),('EN','English and Comparative Literary Studies','Arts'),
+ ('FI','Film and Television Studies','Arts'),('HI','History','Arts'),('HA','History of Art','Arts'),
+ ('FR','Modern Languages and Cultures — French','Arts'),('GE','Modern Languages and Cultures — German','Arts'),
+ ('IT','Modern Languages and Cultures — Italian','Arts'),('HP','Modern Languages and Cultures — Hispanic Studies','Arts'),
+ ('PH','Philosophy','Arts'),('TH','Theatre and Performance Studies','Arts'),
+ ('IB','Warwick Business School','Social Sciences'),('EC','Economics','Social Sciences'),
+ ('IE','Education Studies','Social Sciences'),('LA','Law','Social Sciences'),
+ ('PO','Politics and International Studies','Social Sciences'),('SO','Sociology','Social Sciences'),
+ ('IM','Centre for Interdisciplinary Methodologies','Social Sciences'),
+ ('CH','Chemistry','Science, Engineering and Medicine'),('CS','Computer Science','Science, Engineering and Medicine'),
+ ('ES','Engineering','Science, Engineering and Medicine'),('LF','Life Sciences','Science, Engineering and Medicine'),
+ ('BS','Life Sciences (BS modules)','Science, Engineering and Medicine'),('MA','Mathematics','Science, Engineering and Medicine'),
+ ('PX','Physics','Science, Engineering and Medicine'),('PS','Psychology','Science, Engineering and Medicine'),
+ ('ST','Statistics','Science, Engineering and Medicine'),('MD','Warwick Medical School','Science, Engineering and Medicine'),
+ ('MS','Warwick Medical School (MS modules)','Science, Engineering and Medicine'),('WM','WMG','Science, Engineering and Medicine'),
+ ('IL','Institute for Advanced Teaching and Learning','Cross-faculty'),('GD','Global Sustainable Development','Cross-faculty')
+on conflict (code) do nothing;
+
+-- every module known to the site: official list + anything students entered
+create or replace function public.module_catalogue()
+returns table(code text, name text, department_code text, open_slots bigint, students bigint, official boolean)
+language sql stable security definer set search_path = public as $$
+  with c as (
+    select upper(module_code) as code, max(module_name) as name,
+           count(*) filter (where open_to_swap) as open_slots, count(distinct user_id) as students
+    from public.classes group by 1
+  )
+  select coalesce(upper(m.code), c.code),
+         coalesce(nullif(m.name, ''), c.name),
+         coalesce(m.department_code, left(coalesce(m.code, c.code), 2)),
+         coalesce(c.open_slots, 0), coalesce(c.students, 0),
+         m.code is not null
+  from (select * from public.modules where active) m
+  full join c on upper(m.code) = c.code
+  order by 1
+  limit 20000;
+$$;
+grant execute on function public.module_catalogue() to authenticated;
+
+-- ---------- 8. Forums -------------------------------------------------
+-- forum key: 'general', 'swaps', or a department code such as 'IB'
+create table if not exists public.forum_threads (
+  id            uuid primary key default gen_random_uuid(),
+  forum         text not null check (forum ~ '^[a-z]{3,12}$|^[A-Z]{2}$'),
+  title         text not null check (char_length(title) between 3 and 140),
+  body          text not null check (char_length(body) between 1 and 4000),
+  author        uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  replies       int not null default 0,
+  last_post_at  timestamptz not null default now(),
+  created_at    timestamptz not null default now()
+);
+create index if not exists threads_forum_idx on public.forum_threads(forum, last_post_at desc);
+
+create table if not exists public.forum_posts (
+  id          uuid primary key default gen_random_uuid(),
+  thread_id   uuid not null references public.forum_threads(id) on delete cascade,
+  body        text not null check (char_length(body) between 1 and 4000),
+  author      uuid not null default auth.uid() references public.profiles(id) on delete cascade,
+  created_at  timestamptz not null default now()
+);
+create index if not exists posts_thread_idx on public.forum_posts(thread_id, created_at);
+
+alter table public.forum_threads enable row level security;
+alter table public.forum_posts   enable row level security;
+drop policy if exists ft_read on public.forum_threads;
+drop policy if exists ft_ins  on public.forum_threads;
+drop policy if exists ft_del  on public.forum_threads;
+drop policy if exists fp_read on public.forum_posts;
+drop policy if exists fp_ins  on public.forum_posts;
+drop policy if exists fp_del  on public.forum_posts;
+create policy ft_read on public.forum_threads for select to authenticated using (true);
+create policy ft_ins  on public.forum_threads for insert to authenticated
+  with check (author = auth.uid() and replies = 0);
+create policy ft_del  on public.forum_threads for delete to authenticated using (author = auth.uid());
+create policy fp_read on public.forum_posts for select to authenticated using (true);
+create policy fp_ins  on public.forum_posts for insert to authenticated with check (author = auth.uid());
+create policy fp_del  on public.forum_posts for delete to authenticated using (author = auth.uid());
+
+create or replace function public.bump_thread()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    update public.forum_threads set replies = replies + 1, last_post_at = now() where id = new.thread_id;
+  else
+    update public.forum_threads set replies = greatest(replies - 1, 0) where id = old.thread_id;
+  end if;
+  return null;
+end $$;
+drop trigger if exists bump_thread on public.forum_posts;
+create trigger bump_thread after insert or delete on public.forum_posts
+  for each row execute function public.bump_thread();
+
+create or replace function public.forum_stats()
+returns table(forum text, threads bigint, posts bigint, last_post_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select forum, count(*), count(*) + coalesce(sum(replies), 0), max(last_post_at)
+  from public.forum_threads group by forum;
+$$;
+grant execute on function public.forum_stats() to authenticated;
+
+-- ---------- 9. Delete my account (UK GDPR right to erasure) ----------
+-- Removes the login and, through ON DELETE CASCADE, profile, contacts, classes,
+-- requests, messages and forum posts.
+create or replace function public.delete_me()
+returns void language plpgsql security definer set search_path = public, auth as $$
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  delete from auth.users where id = auth.uid();
+end $$;
+revoke all on function public.delete_me() from public, anon;
+grant execute on function public.delete_me() to authenticated;

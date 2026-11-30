@@ -1,7 +1,9 @@
 // DEMO backend: runs entirely in the browser with 20 made-up students.
 // Nothing is sent anywhere. Used automatically when js/config.js has no Supabase keys.
 
-const KEY = 'ugswapper-demo-v1';
+import { TERMS_SNAPSHOT, DEPARTMENTS } from './warwick.js';
+
+const KEY = 'ugswapper-demo-v2';
 export const DEMO_CODE = '123456';
 
 const MODULES = [
@@ -54,6 +56,26 @@ function build() {
       });
     }
   }
+  db.threads = []; db.posts = [];
+  const T = (forum, author, title, body, replies, hoursAgo) => {
+    const at = new Date(now - hoursAgo * 36e5).toISOString();
+    const t = { id: uuid(), forum, title, body, author: 'demo-' + author, replies: replies.length, last_post_at: at, created_at: at };
+    db.threads.push(t);
+    replies.forEach(([a, b], i) => db.posts.push({ id: uuid(), thread_id: t.id, body: b, author: 'demo-' + a,
+      created_at: new Date(now - (hoursAgo - i - 1) * 36e5).toISOString() }));
+  };
+  T('swaps', 3, 'How do I make a swap official?', 'Agreed a swap with someone here — what’s the next step with the department?', [
+    [7, 'Both of you e-mail your department’s UG office with the module code and both group times. Ours approved it in two days.'],
+    [12, 'Do it early in term, they are much stricter after week 3.']], 20);
+  T('general', 1, 'Anyone else have 9am seminars every day?', 'Trying to get at least one lie-in a week 😅', [
+    [9, 'Same. Swapped my Friday one through this site last term.'], [15, 'Put “Prefer afternoons” in the note, it helps.']], 30);
+  T('IB', 0, 'IB2B80 group presentation — swapping seminars mid-term?', 'If I swap seminar groups, do I keep my presentation group?', [
+    [4, 'Ask the module team first — the groups are usually tied to the seminar.']], 8);
+  T('IB', 6, 'IB2400 essay — study group on Wednesdays', 'Looking for 2–3 people to meet in the library on Wednesday afternoons.', [], 50);
+  T('EC', 11, 'EC2020 problem set seminars — which group is best?', 'Thinking of moving to a later slot. Any tutor recommendations?', [
+    [2, 'The Thursday afternoon group is really good.']], 70);
+  T('general', 18, 'Welcome! Introduce yourself', 'Say hi, your course and year 👋', [
+    [5, 'Hi! Accounting & Finance, year 2.'], [10, 'Economics, first year here.'], [16, 'International Business, year 3.']], 200);
   return db;
 }
 
@@ -222,6 +244,95 @@ export function createDemoApi() {
       msgCbs.get(reqId).add(cb); return () => msgCbs.get(reqId).delete(cb);
     },
     subscribeRequests(cb) { reqCbs.add(cb); return () => reqCbs.delete(cb); },
+    // ---- counters (simulated in the demo) ----
+    async trackVisit() {},
+    async stats() {
+      await wait(80);
+      const day = Math.floor(Date.now() / 864e5), r = rng(day);
+      const open = db.classes.filter(c => c.open_to_swap);
+      let pairs = 0;
+      for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) {
+        const a = open[i], b = open[j];
+        if (a.module_code.toUpperCase() === b.module_code.toUpperCase() && a.user_id !== b.user_id &&
+          (a.day !== b.day || a.start_time !== b.start_time)) pairs++;
+      }
+      return { today: 30 + Math.floor(r() * 40), yesterday: 45 + Math.floor(r() * 40), last30: 600 + Math.floor(r() * 200),
+        students: Object.keys(db.profiles).length, open_slots: open.length, possible_swaps: pairs, simulated: true };
+    },
+
+    // ---- Warwick data (snapshot from the public Tabula API) ----
+    async terms() { return { terms: TERMS_SNAPSHOT, live: false }; },
+    async departments() { return DEPARTMENTS; },
+    async moduleCatalogue() {
+      await wait(80);
+      const m = new Map();
+      for (const c of db.classes) {
+        const code = c.module_code.toUpperCase();
+        const e = m.get(code) || { code, name: c.module_name, department_code: code.slice(0, 2), open_slots: 0, students: new Set(), official: false };
+        if (c.open_to_swap) e.open_slots++; e.students.add(c.user_id); if (!e.name) e.name = c.module_name;
+        m.set(code, e);
+      }
+      return [...m.values()].map(e => ({ ...e, students: e.students.size })).sort((a, b) => a.code.localeCompare(b.code));
+    },
+
+    // ---- forums ----
+    async forumStats() {
+      await wait(60);
+      const m = new Map();
+      for (const t of db.threads) {
+        const e = m.get(t.forum) || { forum: t.forum, threads: 0, posts: 0, last_post_at: '' };
+        e.threads++; e.posts += 1 + t.replies; if (t.last_post_at > e.last_post_at) e.last_post_at = t.last_post_at;
+        m.set(t.forum, e);
+      }
+      return [...m.values()];
+    },
+    async threads(forum) {
+      await wait(80);
+      return db.threads.filter(t => t.forum === forum).map(t => ({ ...t, author_p: prof(t.author) }))
+        .sort((a, b) => b.last_post_at.localeCompare(a.last_post_at));
+    },
+    async thread(id) { const t = db.threads.find(x => x.id === id); if (!t) throw new Error('Thread not found'); return { ...t, author_p: prof(t.author) }; },
+    async createThread(forum, title, body) {
+      await wait();
+      const at = new Date().toISOString();
+      db.threads.push({ id: uuid(), forum, title, body, author: uid, replies: 0, last_post_at: at, created_at: at }); save();
+    },
+    async deleteThread(id) {
+      await wait();
+      db.threads = db.threads.filter(t => !(t.id === id && t.author === uid));
+      db.posts = db.posts.filter(p => db.threads.some(t => t.id === p.thread_id)); save();
+    },
+    async posts(threadId) {
+      await wait(60);
+      return db.posts.filter(p => p.thread_id === threadId).map(p => ({ ...p, author_p: prof(p.author) }))
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    },
+    async createPost(threadId, body) {
+      await wait();
+      const t = db.threads.find(x => x.id === threadId); if (!t) throw new Error('Thread not found');
+      db.posts.push({ id: uuid(), thread_id: threadId, body, author: uid, created_at: new Date().toISOString() });
+      t.replies++; t.last_post_at = new Date().toISOString(); save();
+    },
+    async deletePost(id) {
+      await wait();
+      const p = db.posts.find(x => x.id === id && x.author === uid); if (!p) return;
+      db.posts = db.posts.filter(x => x !== p);
+      const t = db.threads.find(x => x.id === p.thread_id); if (t) t.replies = Math.max(0, t.replies - 1); save();
+    },
+
+    async deleteAccount() {
+      await wait();
+      const mine = new Set(db.classes.filter(c => c.user_id === uid).map(c => c.id));
+      db.classes = db.classes.filter(c => c.user_id !== uid);
+      db.requests = db.requests.filter(r => r.from_user !== uid && r.to_user !== uid && !mine.has(r.offer_class) && !mine.has(r.want_class));
+      db.messages = db.messages.filter(m => db.requests.some(r => r.id === m.request_id));
+      const gone = new Set(db.threads.filter(t => t.author === uid).map(t => t.id));
+      db.threads = db.threads.filter(t => !gone.has(t.id));
+      db.posts = db.posts.filter(p => p.author !== uid && !gone.has(p.thread_id));
+      delete db.profiles[uid]; delete db.contacts[uid]; save();
+      uid = null; try { localStorage.removeItem(KEY + '-uid'); } catch {}
+    },
+
     me: () => uid,
   };
 }

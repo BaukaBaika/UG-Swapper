@@ -1,4 +1,6 @@
 import * as CFG from './config.js';
+import { termLabel, DEPARTMENTS, FACULTIES, FORUM_SPECIAL, CATALOGUE_URL, deptOf } from './warwick.js';
+import { infoHtml } from './info.js';
 
 /* ---------- backend: real Supabase or local demo ---------- */
 const DEMO = !CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY;
@@ -43,8 +45,12 @@ const S = {
   auth: { email: '', sent: false },
   find: { q: '', days: [], mine: true },
   seg: 'in', unsubReq: null, chatUnsub: null,
+  stats: null, term: '', termLive: false,
+  cat: 'modules', catQ: '', catFac: '', forum: null,
+  catalogue: null, depts: null, forumStats: null, threads: null,
 };
-const tab = () => (['timetable', 'find', 'requests', 'profile'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'timetable');
+const TABS = ['timetable', 'find', 'catalogue', 'requests', 'profile', 'info', 'signin'];
+const tab = () => (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'timetable');
 
 /* ---------- boot ---------- */
 if (DEMO) {
@@ -54,6 +60,15 @@ if (DEMO) {
     <button class="btn-g" data-act="reset-demo">Reset demo</button>`;
   bar.addEventListener('click', e => { if (e.target.closest('[data-act=reset-demo]')) { api.reset(); location.hash = ''; location.reload(); } });
 }
+/* counters + term (visible to everyone) */
+let visitor;
+try { visitor = localStorage.getItem('ugs-visitor'); if (!visitor) { visitor = crypto.randomUUID(); localStorage.setItem('ugs-visitor', visitor); } }
+catch { visitor = crypto.randomUUID(); }
+api.trackVisit(visitor).catch(() => {}).finally(refreshStats);
+setInterval(refreshStats, 120000);
+api.terms().then(r => { S.term = termLabel(r.terms); S.termLive = r.live; drawStats(); }).catch(() => {});
+drawStats();
+
 api.onAuth(u => { if (!u) { S.user = null; S.profile = null; stopLive(); render(); } });
 window.addEventListener('hashchange', render);
 start();
@@ -72,6 +87,22 @@ async function loadAll() {
   const [c, m, r] = await Promise.all([api.myClasses(), api.market(), api.requests()]);
   S.classes = c; S.market = m; S.requests = r;
   if (!S.classes.length) S.find.mine = false;
+  S.catalogue = null; refreshStats();
+}
+async function refreshStats() {
+  try { S.stats = await api.stats(); } catch {}
+  drawStats();
+}
+function drawStats() {
+  const s = S.stats || {}, f = v => (v == null ? '—' : Number(v).toLocaleString('en-GB'));
+  const tip = s.simulated ? ' title="Simulated numbers in the demo"' : '';
+  $('#stats').innerHTML = `
+    <div${tip}><b>${f(s.today)}</b><span>visitors today</span></div>
+    <div${tip}><b>${f(s.yesterday)}</b><span>yesterday</span></div>
+    <div${tip}><b>${f(s.last30)}</b><span>last 30 days</span></div>
+    <div class="hi"><b>${f(s.possible_swaps)}</b><span>possible swaps now</span></div>
+    <div><b>${f(s.open_slots)}</b><span>open slots</span></div>
+    ${S.term ? `<div class="term"><span title="${S.termLive ? 'Live from the University’s Tabula API' : 'From the University’s Tabula API (saved copy)'}">${esc(S.term)}</span></div>` : ''}`;
 }
 let refreshT;
 function startLive() {
@@ -86,15 +117,19 @@ function stopLive() { if (S.unsubReq) S.unsubReq(); S.unsubReq = null; }
 /* ---------- render ---------- */
 function render() {
   const nav = $('#nav');
-  nav.hidden = !(S.user && S.profile);
-  const t = tab();
-  nav.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.tab === t));
+  nav.querySelectorAll('[data-in]').forEach(a => (a.hidden = !(S.user && S.profile)));
+  nav.querySelectorAll('[data-out]').forEach(a => (a.hidden = !!S.user));
+  let t = tab();
+  if (t === 'signin' && S.user) t = 'timetable';
+  nav.querySelectorAll('a').forEach(a => a.classList.toggle('on', a.dataset.tab === t || (t !== 'info' && !S.user && a.dataset.tab === 'signin')));
   const pending = S.requests.filter(r => r.status === 'pending' && r.to_user === api.me()).length;
   const badge = $('#badge'); badge.hidden = !pending; badge.textContent = pending;
 
+  if (t === 'info') return renderInfo();
   if (!S.user) return renderAuth();
   if (!S.profile) return renderProfile(true);
-  ({ timetable: renderTimetable, find: renderFind, requests: renderRequests, profile: () => renderProfile(false) })[t]();
+  ({ timetable: renderTimetable, find: renderFind, catalogue: renderCatalogue, requests: renderRequests,
+     profile: () => renderProfile(false), signin: renderTimetable })[t]();
 }
 
 /* ---------- sign in ---------- */
@@ -110,6 +145,7 @@ function renderAuth() {
         <li><i>⇄</i><div><b>Find a better slot</b><br><span class="muted">See other students’ slots for the same module and send a request.</span></div></li>
         <li><i>✓</i><div><b>Agree and swap</b><br><span class="muted">Contact details are shared only once both of you say yes.</span></div></li>
       </ul>
+      <p class="small" style="margin-top:18px"><a href="#info">What is this site, and how is my data used?</a></p>
     </div>
     <div class="card">
       ${!a.sent ? `
@@ -174,6 +210,11 @@ function renderProfile(first) {
       <div class="actions"><button class="btn-p">${first ? 'Continue' : 'Save'}</button>
         ${first ? '' : '<button type="button" class="btn-s" data-act="signout">Sign out</button>'}</div>
     </form>
+    ${first ? '' : `<div class="card" style="margin-top:20px">
+      <h3>Delete my account</h3>
+      <p class="small muted">Permanently removes your account, profile, contact details, classes, requests, messages and forum posts. This cannot be undone.</p>
+      <button type="button" class="btn-bad" data-act="delete-account">Delete my account</button>
+    </div>`}
   </section>`;
   $('#f-prof').addEventListener('submit', e => {
     e.preventDefault();
@@ -473,6 +514,168 @@ async function openChat(r) {
   });
 }
 
+/* ---------- info ---------- */
+function renderInfo() {
+  app.innerHTML = infoHtml({ operator: CFG.OPERATOR_NAME, contact: CFG.CONTACT_EMAIL, esc, demo: DEMO });
+  window.scrollTo(0, 0);
+}
+
+/* ---------- catalogue: modules, departments, forums ---------- */
+const ago = iso => {
+  if (!iso) return '';
+  const m = Math.round((Date.now() - Date.parse(iso)) / 6e4);
+  if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60); if (h < 24) return h + ' h ago';
+  const d = Math.round(h / 24); return d < 31 ? d + ' d ago' : new Date(iso).toLocaleDateString('en-GB');
+};
+const deptMap = () => new Map((S.depts || DEPARTMENTS).map(d => [String(d.code).toUpperCase(), d]));
+const forumName = key => FORUM_SPECIAL.find(f => f.key === key)?.name || deptMap().get(key)?.name || key;
+
+async function renderCatalogue() {
+  const need = [];
+  if (!S.depts) need.push(api.departments().then(d => (S.depts = d)));
+  if (S.cat !== 'forums' && !S.catalogue) need.push(api.moduleCatalogue().then(d => (S.catalogue = d)));
+  if (S.cat === 'forums' && !S.forumStats) need.push(api.forumStats().then(d => (S.forumStats = d)));
+  if (S.cat === 'forums' && S.forum && !S.threads) need.push(api.threads(S.forum).then(d => (S.threads = d)));
+  if (need.length) {
+    app.innerHTML = '<p class="muted loading">Loading…</p>';
+    try { await Promise.all(need); } catch (e) { toast(e.message); }
+    if (tab() !== 'catalogue') return;
+  }
+  const body = S.cat === 'modules' ? catModules() : S.cat === 'departments' ? catDepartments() : S.forum ? forumPage() : catForums();
+  app.innerHTML = `
+  <section class="page">
+    <div class="head"><div><h1>Catalogue</h1><p class="muted">Modules, departments and discussion forums.</p></div></div>
+    <div class="seg" role="tablist">
+      ${[['modules', 'Modules'], ['departments', 'Departments'], ['forums', 'Forums']].map(([k, l]) =>
+        `<button class="${S.cat === k ? 'on' : ''}" data-act="cat" data-c="${k}">${l}</button>`).join('')}
+    </div>
+    ${body}
+  </section>`;
+  const q = $('#cq');
+  q?.addEventListener('input', () => { S.catQ = q.value; const p = q.selectionStart; renderCatalogue(); const n = $('#cq'); n.focus(); n.setSelectionRange(p, p); });
+  $('#cf')?.addEventListener('change', e => { S.catFac = e.target.value; renderCatalogue(); });
+}
+
+function catModules() {
+  const dm = deptMap(), q = S.catQ.trim().toLowerCase();
+  const rows = (S.catalogue || []).filter(m => {
+    const d = dm.get(String(m.department_code || deptOf(m.code)).toUpperCase());
+    if (S.catFac && d?.faculty !== S.catFac) return false;
+    return !q || [m.code, m.name, d?.name, m.department_code].some(v => String(v || '').toLowerCase().includes(q));
+  });
+  const shown = rows.slice(0, 300), official = (S.catalogue || []).filter(m => m.official).length;
+  return `
+    <div class="filters">
+      <label>Search<input id="cq" type="search" placeholder="Code, module or department" value="${esc(S.catQ)}"></label>
+      <label>Faculty<select id="cf"><option value="">All faculties</option>${FACULTIES.map(f => `<option ${f === S.catFac ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></label>
+    </div>
+    <p class="small muted">${rows.length} module${rows.length === 1 ? '' : 's'}${rows.length > 300 ? ' — showing the first 300, refine your search' : ''}.
+      ${official ? `${official} from the University’s Tabula API, the rest added by students.` : 'Modules appear here as students add them to their timetables.'}
+      Full official details: <a href="${CATALOGUE_URL}" target="_blank" rel="noopener">Warwick module catalogue ↗</a></p>
+    ${shown.length ? `<div class="card scroll" style="padding:0"><table class="data">
+      <thead><tr><th>Code</th><th>Module</th><th>Department</th><th class="num">Students</th><th class="num">Open slots</th><th></th></tr></thead>
+      <tbody>${shown.map(m => {
+        const d = dm.get(String(m.department_code || deptOf(m.code)).toUpperCase());
+        return `<tr><td><span class="code-tag">${esc(m.code)}</span></td><td>${esc(m.name || '—')}</td><td>${esc(d?.name || m.department_code || '—')}</td>
+          <td class="num">${esc(m.students)}</td><td class="num">${esc(m.open_slots)}</td>
+          <td>${+m.open_slots ? `<button class="btn-g" data-act="mod-find" data-code="${esc(m.code)}">Find swaps</button>` : ''}</td></tr>`;
+      }).join('')}</tbody></table></div>` : '<div class="empty">No modules match.</div>'}`;
+}
+
+function catDepartments() {
+  const counts = new Map();
+  for (const m of S.catalogue || []) {
+    const k = String(m.department_code || deptOf(m.code)).toUpperCase();
+    const c = counts.get(k) || { modules: 0, open: 0 }; c.modules++; c.open += +m.open_slots || 0; counts.set(k, c);
+  }
+  const depts = S.depts || DEPARTMENTS;
+  const groups = [...FACULTIES, 'Other'].map(f => [f, depts.filter(d => (d.faculty || 'Other') === f)]).filter(([, l]) => l.length);
+  return `<p class="small muted">Grouped by faculty. ${depts.some(d => d.source === 'tabula') ? 'Names from the University’s Tabula API.' : 'Starter list — updated from the Tabula API when sync is configured.'}</p>
+    ${groups.map(([f, list]) => `<div class="fac"><h2>${esc(f)}</h2><div class="card scroll" style="padding:0"><table class="data">
+      <thead><tr><th>Department</th><th>Code</th><th class="num">Modules here</th><th class="num">Open slots</th><th></th></tr></thead>
+      <tbody>${[...list].sort((a, b) => a.name.localeCompare(b.name)).map(d => {
+        const c = counts.get(String(d.code).toUpperCase()) || { modules: 0, open: 0 };
+        return `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.code)}</td><td class="num">${c.modules}</td><td class="num">${c.open}</td>
+          <td><div class="actions">${c.modules ? `<button class="btn-g" data-act="dept-mods" data-code="${esc(d.code)}">Modules</button>` : ''}
+          <button class="btn-g" data-act="forum" data-f="${esc(String(d.code).toUpperCase())}">Forum</button></div></td></tr>`;
+      }).join('')}</tbody></table></div></div>`).join('')}`;
+}
+
+function catForums() {
+  const st = new Map((S.forumStats || []).map(x => [x.forum, x]));
+  const row = (key, name, desc) => {
+    const x = st.get(key);
+    return `<button class="forum-row" data-act="forum" data-f="${esc(key)}">
+      <span class="t">${esc(name)}${desc ? `<br><span class="small muted" style="font-weight:400">${esc(desc)}</span>` : ''}</span>
+      <span class="meta">${x ? `${x.threads} thread${x.threads == 1 ? '' : 's'} · ${x.posts} post${x.posts == 1 ? '' : 's'} · ${esc(ago(x.last_post_at))}` : 'No posts yet'}</span>
+    </button>`;
+  };
+  const depts = S.depts || DEPARTMENTS;
+  return `<p class="small muted">Ask about modules, seminar groups and swaps. Posts are visible to all signed-in students — please follow the rules in <a href="#info">Info</a>.</p>
+    <div class="fac"><h2>Everyone</h2><div class="card">${FORUM_SPECIAL.map(f => row(f.key, f.name, f.desc)).join('')}</div></div>
+    ${FACULTIES.map(f => [f, depts.filter(d => d.faculty === f)]).filter(([, l]) => l.length).map(([f, list]) =>
+      `<div class="fac"><h2>${esc(f)}</h2><div class="card">${[...list].sort((a, b) => a.name.localeCompare(b.name))
+        .map(d => row(String(d.code).toUpperCase(), d.name)).join('')}</div></div>`).join('')}`;
+}
+
+function forumPage() {
+  const ts = S.threads || [];
+  return `
+    <div class="actions" style="justify-content:space-between;margin-bottom:12px">
+      <div><button class="btn-g" data-act="forum-back">← All forums</button><h2 style="margin:4px 0 0">${esc(forumName(S.forum))}</h2></div>
+      <button class="btn-p" data-act="new-thread">+ New thread</button>
+    </div>
+    <div class="card">${ts.length ? ts.map(t => `
+      <button class="forum-row" data-act="open-thread" data-id="${esc(t.id)}">
+        <span class="t">${esc(t.title)}<br><span class="small muted" style="font-weight:400">${esc(t.author_p?.full_name || 'Student')}${t.author_p?.course ? ' · ' + esc(t.author_p.course) : ''}</span></span>
+        <span class="meta">${t.replies} repl${t.replies == 1 ? 'y' : 'ies'} · ${esc(ago(t.last_post_at))}</span>
+      </button>`).join('') : '<div class="empty">No threads yet. Start the first one.</div>'}</div>`;
+}
+
+function threadForm() {
+  openDialog(`
+    <div class="dlg-head"><h2>New thread in ${esc(forumName(S.forum))}</h2><button class="x" data-close aria-label="Close">×</button></div>
+    <form id="f-thread">
+      <label>Title<input name="title" required minlength="3" maxlength="140"></label>
+      <label>Message<textarea name="body" required maxlength="4000" style="min-height:140px"></textarea></label>
+      <p class="small muted">Visible to all signed-in students. Don’t post phone numbers or other personal details here.</p>
+      <button class="btn-p">Post</button>
+    </form>`);
+  $('#f-thread').addEventListener('submit', e => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      await api.createThread(S.forum, e.target.title.value.trim(), e.target.body.value.trim());
+      S.threads = null; S.forumStats = null; dlg.close(); renderCatalogue(); toast('Thread posted');
+    });
+  });
+}
+
+async function openThread(id) {
+  const me = api.me();
+  let t, ps;
+  try { [t, ps] = await Promise.all([api.thread(id), api.posts(id)]); } catch (e) { return toast(e.message); }
+  const by = (p, when) => `<div class="by"><b>${esc(p.author_p?.full_name || 'Student')}</b>${p.author_p?.course ? ' · ' + esc(p.author_p.course) : ''} · ${esc(ago(when))}</div>`;
+  openDialog(`
+    <div class="dlg-head"><div><div class="small muted">${esc(forumName(t.forum))}</div><h2 style="margin:0">${esc(t.title)}</h2></div>
+      <button class="x" data-close aria-label="Close">×</button></div>
+    <div class="thread-body">
+      <div class="post" style="border-top:0">${by(t, t.created_at)}<p>${esc(t.body)}</p>
+        ${t.author === me ? `<button class="btn-g small" data-act="del-thread" data-id="${esc(t.id)}">Delete thread</button>` : ''}</div>
+      ${ps.map(p => `<div class="post">${by(p, p.created_at)}<p>${esc(p.body)}</p>
+        ${p.author === me ? `<button class="btn-g small" data-act="del-post" data-id="${esc(p.id)}" data-t="${esc(t.id)}">Delete</button>` : ''}</div>`).join('')}
+    </div>
+    <form id="f-post" class="chat-form"><input name="body" required maxlength="4000" placeholder="Write a reply…" autocomplete="off"><button class="btn-p">Reply</button></form>`);
+  const tb = dlgBody.querySelector('.thread-body'); tb.scrollTop = tb.scrollHeight;
+  $('#f-post').addEventListener('submit', e => {
+    e.preventDefault();
+    run(e.submitter, async () => {
+      await api.createPost(id, e.target.body.value.trim());
+      S.threads = null; S.forumStats = null; await openThread(id); renderCatalogue();
+    });
+  });
+}
+
 /* ---------- dialog ---------- */
 function openDialog(html) {
   dlgBody.innerHTML = html;
@@ -493,6 +696,8 @@ async function respond(btn, id, action, msg) {
   });
 }
 document.addEventListener('click', e => {
+  const j = e.target.closest('[data-jump]');
+  if (j) { e.preventDefault(); document.getElementById(j.dataset.jump)?.scrollIntoView({ behavior: 'smooth' }); return; }
   const b = e.target.closest('[data-act]'); if (!b) return;
   const id = b.dataset.id, act = b.dataset.act;
   if (act === 'toggle-open') {
@@ -519,5 +724,28 @@ document.addEventListener('click', e => {
   if (act === 'chat') return openChat(findReq(id));
   if (act === 'resend') return run(b, async () => { await api.sendCode(S.auth.email); toast('New code sent'); });
   if (act === 'change-email') { S.auth.sent = false; return render(); }
+  if (act === 'delete-account') {
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Yes, delete everything permanently'; return; }
+    return run(b, async () => {
+      await api.deleteAccount(); stopLive();
+      Object.assign(S, { user: null, profile: null, contact: null, classes: [], requests: [], market: [] });
+      location.hash = ''; render(); refreshStats(); toast('Your account and data were deleted');
+    });
+  }
+  if (act === 'cat') { S.cat = b.dataset.c; S.forum = null; return renderCatalogue(); }
+  if (act === 'mod-find') { Object.assign(S.find, { q: b.dataset.code, mine: false, days: [] }); location.hash = 'find'; return; }
+  if (act === 'dept-mods') { S.cat = 'modules'; S.catQ = b.dataset.code; S.catFac = ''; return renderCatalogue(); }
+  if (act === 'forum') { S.cat = 'forums'; S.forum = b.dataset.f; S.threads = null; return renderCatalogue(); }
+  if (act === 'forum-back') { S.forum = null; return renderCatalogue(); }
+  if (act === 'new-thread') return threadForm();
+  if (act === 'open-thread') return openThread(b.dataset.id);
+  if (act === 'del-thread' || act === 'del-post') {
+    if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Click again to delete'; return; }
+    return run(b, async () => {
+      if (act === 'del-thread') { await api.deleteThread(id); dlg.close(); }
+      else { await api.deletePost(id); await openThread(b.dataset.t); }
+      S.threads = null; S.forumStats = null; renderCatalogue();
+    });
+  }
   if (act === 'signout') return run(b, async () => { await api.signOut(); S.user = null; S.profile = null; stopLive(); location.hash = ''; render(); });
 });

@@ -18,15 +18,19 @@
         <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#fff"/><path d="M9 12h12l-3-3M23 20H11l3 3" stroke="#3c1053" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>UG Swapper</span>
       </a>
-      <nav id="nav" class="nav" hidden>
-        <a href="#timetable" data-tab="timetable">My timetable</a>
-        <a href="#find" data-tab="find">Find a swap</a>
-        <a href="#requests" data-tab="requests">Requests <b id="badge" class="badge" hidden></b></a>
-        <a href="#profile" data-tab="profile">Profile</a>
+      <nav id="nav" class="nav">
+        <a href="#timetable" data-tab="timetable" data-in hidden>My timetable</a>
+        <a href="#find" data-tab="find" data-in hidden>Find a swap</a>
+        <a href="#catalogue" data-tab="catalogue" data-in hidden>Catalogue</a>
+        <a href="#requests" data-tab="requests" data-in hidden>Requests <b id="badge" class="badge" hidden></b></a>
+        <a href="#profile" data-tab="profile" data-in hidden>Profile</a>
+        <a href="#info" data-tab="info">Info</a>
+        <a href="#signin" data-tab="signin" data-out hidden>Sign in</a>
       </nav>
     </div>
   </header>
 
+  <div class="stats-band"><div id="stats" class="wrap stats" aria-label="Site statistics"></div></div>
   <div id="demo-bar" class="demo-bar" hidden></div>
 
   <main id="app" class="wrap" aria-live="polite">

@@ -9,3 +9,7 @@ export const SUPABASE_ANON_KEY = '';
 
 // E-mail endings allowed to sign in (keep in sync with is_allowed_email() in schema.sql)
 export const ALLOWED_EMAIL_DOMAINS = ['warwick.ac.uk', 'live.warwick.ac.uk'];
+
+// Shown on the Info page (data controller + contact for reports and data requests). Fill these in before launch.
+export const OPERATOR_NAME = 'the UG Swapper team';
+export const CONTACT_EMAIL = '';

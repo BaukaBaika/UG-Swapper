@@ -1,5 +1,6 @@
 // Real backend: Supabase (Postgres + e-mail one-time codes + realtime)
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { TERMS_SNAPSHOT, TERMDATES_URL, parseTerms, DEPARTMENTS } from './warwick.js';
 
 export function createSupabaseApi(url, key) {
   const sb = createClient(url, key);
@@ -89,6 +90,49 @@ export function createSupabaseApi(url, key) {
         .subscribe();
       return () => sb.removeChannel(ch);
     },
+    // ---- counters ----
+    async trackVisit(visitor) { await sb.rpc('track_visit', { v: visitor }); },
+    async stats() { return ok(await sb.rpc('site_stats')); },
+
+    // ---- Warwick data ----
+    async terms() {
+      // 1) our edge function (server-side call to Tabula), 2) Tabula directly, 3) snapshot
+      try {
+        const { data, error } = await sb.functions.invoke('warwick', { body: { action: 'termdates' } });
+        const t = !error && parseTerms(data); if (t) return { terms: t, live: true };
+      } catch {}
+      try {
+        const r = await fetch(TERMDATES_URL); const t = parseTerms(await r.json());
+        if (t) return { terms: t, live: true };
+      } catch {}
+      return { terms: TERMS_SNAPSHOT, live: false };
+    },
+    async departments() {
+      const { data, error } = await sb.from('departments').select('*').order('name');
+      return !error && data?.length ? data : DEPARTMENTS;
+    },
+    async moduleCatalogue() { return ok(await sb.rpc('module_catalogue')); },
+
+    // ---- forums ----
+    async forumStats() { return ok(await sb.rpc('forum_stats')); },
+    async threads(forum) {
+      return ok(await sb.from('forum_threads').select('*, author_p:profiles(full_name, course)')
+        .eq('forum', forum).order('last_post_at', { ascending: false }).limit(100));
+    },
+    async createThread(forum, title, body) { ok(await sb.from('forum_threads').insert({ forum, title, body, author: uid })); },
+    async deleteThread(id) { ok(await sb.from('forum_threads').delete().eq('id', id)); },
+    async thread(id) {
+      return ok(await sb.from('forum_threads').select('*, author_p:profiles(full_name, course)').eq('id', id).single());
+    },
+    async posts(threadId) {
+      return ok(await sb.from('forum_posts').select('*, author_p:profiles(full_name, course)')
+        .eq('thread_id', threadId).order('created_at').limit(500));
+    },
+    async createPost(threadId, body) { ok(await sb.from('forum_posts').insert({ thread_id: threadId, body, author: uid })); },
+    async deletePost(id) { ok(await sb.from('forum_posts').delete().eq('id', id)); },
+
+    async deleteAccount() { ok(await sb.rpc('delete_me')); await sb.auth.signOut(); uid = null; },
+
     me: () => uid,
   };
 }
